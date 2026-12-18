@@ -26,7 +26,7 @@ jobs:
           m = pathlib.Path('android/app/src/main/AndroidManifest.xml')
           s = m.read_text()
           perms = ''.join(f'<uses-permission android:name="android.permission.{p}"/>\n' for p in
-              ['POST_NOTIFICATIONS', 'SCHEDULE_EXACT_ALARM', 'USE_FULL_SCREEN_INTENT', 'RECEIVE_BOOT_COMPLETED', 'VIBRATE'])
+              ['POST_NOTIFICATIONS', 'SCHEDULE_EXACT_ALARM', 'USE_FULL_SCREEN_INTENT', 'RECEIVE_BOOT_COMPLETED', 'VIBRATE', 'USE_BIOMETRIC'])
           pkg = 'com.dexterous.flutterlocalnotifications.'
           receivers = f'''<receiver android:exported="false" android:name="{pkg}ScheduledNotificationReceiver"/>
           <receiver android:exported="false" android:name="{pkg}ScheduledNotificationBootReceiver">
@@ -53,6 +53,9 @@ jobs:
               '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">'
               '<background android:drawable="@drawable/ipon_bg"/><foreground android:drawable="@drawable/ipon_fg"/></adaptive-icon>')
           (res / 'raw/keep.xml').write_text('<resources xmlns:tools="http://schemas.android.com/tools" tools:keep="@drawable/ipon_logo"/>')
+          for f in pathlib.Path('android/app/src/main').rglob('MainActivity.kt'):
+              t = f.read_text().replace('io.flutter.embedding.android.FlutterActivity', 'io.flutter.embedding.android.FlutterFragmentActivity').replace(': FlutterActivity()', ': FlutterFragmentActivity()')
+              f.write_text(t)
           g = pathlib.Path('android/app/build.gradle.kts')
           s, n = re.subn(r'compileOptions\s*\{', 'compileOptions {\nisCoreLibraryDesugaringEnabled = true', g.read_text())
           assert n == 1, 'compileOptions not found'
@@ -61,6 +64,10 @@ jobs:
           EOF
       - run: flutter pub get
       - run: flutter test
+      - name: Analyze (errors appear in Annotations)
+        continue-on-error: true
+        run: |
+          flutter analyze --no-pub 2>&1 | grep -E "^\s*error" | head -25 | while IFS= read -r l; do echo "::error::${l:0:400}"; done
       - name: Use permanent signing key
         env:
           KEY: ${{ secrets.KEYSTORE_B64 }}
@@ -68,7 +75,15 @@ jobs:
           if [ -z "$KEY" ]; then echo "::warning::KEYSTORE_B64 secret is missing, using a temporary key"; exit 0; fi
           mkdir -p ~/.android
           echo "$KEY" | base64 -d > ~/.android/debug.keystore
-      - run: flutter build apk --release --target-platform android-arm64 --build-number=${{ github.run_number }}
+      - name: Build APK
+        run: |
+          set +e
+          flutter build apk --release --target-platform android-arm64 --build-number=${{ github.run_number }} 2>&1 | tee build.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            grep -E "Error|error:|FAILURE|What went wrong" -A3 build.log | head -30 | while IFS= read -r l; do echo "::error::${l:0:300}"; done
+          fi
+          exit $code
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
